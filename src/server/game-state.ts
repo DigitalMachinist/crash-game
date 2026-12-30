@@ -277,9 +277,11 @@ export function handleCashout(
 }
 
 /**
- * Processes one alarm tick during RUNNING phase.
+ * Processes one tick during RUNNING phase.
  * Evaluates auto-cashouts at the player's exact target multiplier (not the
- * current tick multiplier, preventing overshoot). Returns `shouldCrash = true`
+ * current tick multiplier, preventing overshoot). A target pays only if it has
+ * been reached and is not above `crashPoint`, so a tick that passes both cannot
+ * pay a losing target. Returns `shouldCrash = true`
  * when the multiplier has reached or exceeded `crashPoint`.
  *
  * @see docs/game-state-machine.md §3.7 (auto-cashout)
@@ -301,7 +303,7 @@ export function handleTick(
 
   for (const [pid, player] of newPlayers) {
     if (player.cashedOut || player.autoCashout === null) continue;
-    if (currentMultiplier >= player.autoCashout) {
+    if (currentMultiplier >= player.autoCashout && player.autoCashout <= state.crashPoint) {
       // Use player's exact auto-cashout target, not current tick multiplier
       const autoCashoutMultiplier = player.autoCashout;
       const payout = Math.floor(player.wager * autoCashoutMultiplier * 100) / 100;
@@ -437,7 +439,7 @@ export function handleStartingComplete(
 /**
  * Decrements the countdown by 1000 ms and broadcasts the updated state.
  * When countdown reaches 0, sets `phase = 'STARTING'` and returns
- * `shouldStartRound = true` so `CrashGame.onAlarm()` triggers `startRound()`.
+ * `shouldStartRound = true` so `CrashGame.advancePhase()` triggers `startRound()`.
  *
  * @see docs/game-state-machine.md §3.1 (WAITING phase)
  */
@@ -446,7 +448,7 @@ export function handleCountdownTick(state: GameState): {
   messages: OutboundMessage[];
   shouldStartRound: boolean;
 } {
-  // Guard: unreachable from normal call path — crash-game.ts onAlarm only calls
+  // Guard: unreachable from normal call path — crash-game.ts advancePhase only calls
   // handleCountdownTick inside `if (phase === 'WAITING')`. Present for defensive testability.
   if (state.phase !== 'WAITING') {
     return { state, messages: [], shouldStartRound: false };
