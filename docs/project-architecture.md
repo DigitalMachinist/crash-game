@@ -10,7 +10,7 @@
 | Randomness | drand quicknet via Cloudflare relay | `drand.cloudflare.com` |
 | Build | Vite (client) + Wrangler (server) | Separate build pipelines |
 | Language | TypeScript (strict mode) | Two separate tsconfig files |
-| Node | v20.20.1 | Required for component tests (`node:util` `styleText`) |
+| Node | v24.14.0 | Required for component tests (`node:util` `styleText`) |
 | Linter | Biome v2 | Pre-commit via `simple-git-hooks` + `lint-staged` |
 
 ---
@@ -199,7 +199,7 @@ Defined in `wrangler.toml`:
 | `ASSETS` | Auto-binding | Serves `./public` (Vite build output); generated from `[assets]` section |
 | `CRASH_DEBUG` | Var | Set `"true"` to enable debug HTTP endpoint on the DO |
 
-> The `CRASH_DEBUG` var is set to `"true"` by default in `wrangler.toml` (local dev). Remove or set to `"false"` in production deployments.
+> `CRASH_DEBUG` defaults to absent (disabled). To enable locally, add `CRASH_DEBUG = "true"` to a `.dev.vars` file (gitignored by wrangler). Do not set in production.
 
 ---
 
@@ -216,7 +216,7 @@ npm run build:client   # vite build → public/
 # Tests
 npm run test                                            # unit tests (vitest)
 npm run test:workers                                    # server worker tests
-~/.nvm/versions/node/v20.20.1/bin/node ./node_modules/.bin/vitest run \
+~/.nvm/versions/node/v24.14.0/bin/node ./node_modules/.bin/vitest run \
   --config vitest.svelte.config.ts                     # component tests (requires Node ≥20.12)
 
 # Type checking
@@ -229,4 +229,4 @@ npm run format     # biome format src --write
 npm run check      # biome check src (lint + format)
 ```
 
-> Component tests require Node v20.20.1 (for `node:util` `styleText`). The system default Node may be older; use the full NVM path shown above.
+> Component tests require Node v24.14.0 (for `node:util` `styleText`). The system default Node may be older; use the full NVM path shown above.

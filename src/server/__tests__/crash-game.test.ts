@@ -110,6 +110,10 @@ describe('CrashGame.onMessage() — validation logging', () => {
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('calls console.warn when message fails isValidClientMessage (missing type)', async () => {
     const msg = JSON.stringify({ playerId: 'abc', wager: 100 }); // no `type` field
     // @ts-expect-error — conn is a minimal mock

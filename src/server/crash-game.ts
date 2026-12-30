@@ -603,7 +603,11 @@ export class CrashGame extends Server<Env> {
         ...pending,
       } satisfies ServerMessage),
     );
-    await this.persistState();
+    try {
+      await this.persistState();
+    } catch (error) {
+      console.error('CrashGame: failed to persist after pending payout delivery:', error);
+    }
   }
 
   /**

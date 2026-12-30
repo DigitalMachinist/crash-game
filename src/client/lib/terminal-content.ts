@@ -1,5 +1,6 @@
 import type { TerminalLine } from '../../types';
-import { mulberry32, seededPick } from './prng';
+import { nextLineId } from './line-id';
+import { HOSTNAMES, IP_PREFIXES, mulberry32, seededPick } from './prng';
 import { POOLS, TIERS } from './terminal-content-pools';
 
 export interface TerminalSession {
@@ -24,11 +25,6 @@ export function getBaseInterval(multiplier: number): number {
   if (multiplier >= 3) return 750;
   if (multiplier >= 1.5) return 1250;
   return 1750;
-}
-
-let _lineIdCounter = 0;
-function nextId(): number {
-  return ++_lineIdCounter;
 }
 
 /**
@@ -71,17 +67,8 @@ export function startTerminalSession(
   // Stable per-round variables
   const stableRng = mulberry32(roundId);
   const stable = {
-    hostname: seededPick(
-      [
-        'api.nexus-biotech.net',
-        'db-primary.ellingson.corp',
-        'mail.orca-capital.io',
-        'cdn-prod.axiom-financial.net',
-        'auth.meridian-labs.corp',
-      ],
-      stableRng,
-    ),
-    ip: seededPick(['198.51.100.██', '203.0.113.██', '10.0.14.██'], stableRng),
+    hostname: seededPick(HOSTNAMES, stableRng),
+    ip: `${seededPick(IP_PREFIXES, stableRng)}.██`,
   };
 
   // Session-local RNG (random seed for per-session variety)
@@ -106,7 +93,7 @@ export function startTerminalSession(
 
     const text = fillVars(template.text, stable, rng);
     const line: TerminalLine = {
-      id: nextId(),
+      id: nextLineId(),
       text,
       color: template.color,
       type: template.type,

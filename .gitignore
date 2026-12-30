@@ -2,9 +2,10 @@
 .claude/worktrees/
 .desloppify/
 .wrangler/
+coverage/
 dist/
 node_modules/
-public/
+/public/
 .env*
 !.env.example
 *.local

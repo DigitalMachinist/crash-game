@@ -12,21 +12,29 @@ export function getThreatLevel(multiplier: number): ThreatLevel {
 export function getDangerColors(level: ThreatLevel): DangerColors {
   switch (level) {
     case 'GHOST':
+    case 'LOW':
       return {
         color: '#ffb000',
         dim: '#805800',
+        dimText: '#c08400',
         bg: '#0a0800',
         border: '#332800',
-        glowAlpha: 0.15,
+        glowAlpha: level === 'GHOST' ? 0.15 : 0.2,
       };
-    case 'LOW':
-      return { color: '#ffb000', dim: '#805800', bg: '#0a0800', border: '#332800', glowAlpha: 0.2 };
     case 'ELEVATED':
-      return { color: '#ff8c00', dim: '#803000', bg: '#0f0800', border: '#332800', glowAlpha: 0.3 };
+      return {
+        color: '#ff8c00',
+        dim: '#803000',
+        dimText: '#c04800',
+        bg: '#0f0800',
+        border: '#332800',
+        glowAlpha: 0.3,
+      };
     case 'HIGH':
       return {
         color: '#ff6600',
         dim: '#803000',
+        dimText: '#c04800',
         bg: '#100700',
         border: '#331800',
         glowAlpha: 0.35,
@@ -35,12 +43,20 @@ export function getDangerColors(level: ThreatLevel): DangerColors {
       return {
         color: '#ff4400',
         dim: '#800020',
+        dimText: '#c00030',
         bg: '#120600',
         border: '#331800',
         glowAlpha: 0.45,
       };
     case 'CRITICAL':
-      return { color: '#ff0040', dim: '#400000', bg: '#1a0000', border: '#400000', glowAlpha: 0.6 };
+      return {
+        color: '#ff0040',
+        dim: '#400000',
+        dimText: '#800020',
+        bg: '#1a0000',
+        border: '#400000',
+        glowAlpha: 0.6,
+      };
   }
 }
 
@@ -76,6 +92,8 @@ export function getThreatFillCount(multiplier: number): number {
       return Math.round(y0 + t * (y1 - y0));
     }
   }
+  // Unreachable: loop covers all values in (1.0, 25.0) since last breakpoint is 25.0,
+  // but TypeScript cannot infer numeric range exhaustiveness.
   return 20;
 }
 
@@ -89,7 +107,6 @@ export function getSubIndicators(
 ): { proxies: string; ids: string; cover: string } {
   switch (level) {
     case 'GHOST':
-      return { proxies: '6/6', ids: 'silent', cover: 'intact' };
     case 'LOW':
       return { proxies: '6/6', ids: 'silent', cover: 'intact' };
     case 'ELEVATED':
@@ -105,7 +122,5 @@ export function getSubIndicators(
     }
     case 'CRITICAL':
       return { proxies: '0/6 EXPOSED', ids: 'ACTIVE HUNT', cover: 'burning' };
-    default:
-      return { proxies: '6/6', ids: 'silent', cover: 'intact' };
   }
 }
