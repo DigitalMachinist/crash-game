@@ -25,7 +25,7 @@ flowchart LR
     Worker -->|"env.ASSETS fallback"| Assets["Static Files<br/>(public/ — Vite output)"]
     DO -->|"HTTPS fetch"| Drand["drand quicknet<br/>drand.cloudflare.com"]
     DO -->|"single key 'gameData'"| Storage["DO Storage<br/>(persistent)"]
-    DO -->|"ctx.storage.setAlarm"| AlarmAPI["Alarm API<br/>(game loop)"]
+    DO -->|"ctx.storage.setAlarm"| AlarmAPI["Alarm API<br/>(watchdog)"]
 ```
 
 **Request routing** (`src/server/index.ts`):
@@ -95,7 +95,7 @@ flowchart TD
     CrashGame -->|"beacon fetch + HMAC"| drand["drand.ts"]
     CrashGame -->|"effective seed + crash point"| provablyFair["provably-fair.ts"]
     CrashGame -->|"single 'gameData' key"| DOStorage["DO Storage"]
-    CrashGame -->|"ctx.storage.setAlarm"| AlarmAPI["Alarm API<br/>(game loop driver)"]
+    CrashGame -->|"ctx.storage.setAlarm"| AlarmAPI["Alarm API<br/>(watchdog)"]
     CrashGame -->|"debug endpoint (CRASH_DEBUG=true)"| onRequest["onRequest HTTP<br/>(gated by CRASH_DEBUG env var)"]
 ```
 
@@ -113,10 +113,12 @@ All constants are defined in `src/config.ts`.
 
 | Constant | Value | Unit | Description | Tuning |
 |---|---|---|---|---|
-| `WAITING_DURATION_MS` | `10_000` | ms | Countdown before each round | Decrease for faster rounds; minimum ~3 s to allow bets |
-| `CRASHED_DISPLAY_MS` | `5_000` | ms | Results screen duration | Controls how long crash info is visible before next round |
+| `WAITING_DURATION_MS` | `15_000` | ms | Countdown before each round | Decrease for faster rounds; minimum ~3 s to allow bets |
+| `CRASHED_DISPLAY_MS` | `10_000` | ms | Results screen duration | Controls how long crash info is visible before next round |
 | `TICK_INTERVAL_MS` | `100` | ms | Server broadcast interval during RUNNING | Lower = smoother client animation; higher = less bandwidth |
 | `COUNTDOWN_TICK_MS` | `1_000` | ms | State broadcast interval during WAITING | Drives per-second countdown display |
+| `WATCHDOG_INTERVAL_MS` | `30_000` | ms | Interval of the watchdog alarm, which restarts a stalled game loop | Each alarm set is a billed storage write; raising it saves writes but detects stalls more slowly |
+| `WATCHDOG_GRACE_MS` | `5_000` | ms | How overdue a game loop step must be before the watchdog restarts the loop | Lower = faster recovery from a lost timer; too low may restart a healthy loop |
 
 ### Multiplier Curve
 
