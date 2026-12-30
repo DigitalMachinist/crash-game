@@ -19,7 +19,7 @@ Crash is a multiplayer betting game where an exponential multiplier climbs from 
 This implementation is notable for:
 
 - **Provably fair cryptography** -- hash chain + drand beacon ensures the server cannot manipulate outcomes, and players can independently verify every round
-- **Edge-deployed architecture** -- Cloudflare Durable Objects serve as the game server with no origin, running the entire game loop via the Alarm API
+- **Edge-deployed architecture** -- Cloudflare Durable Objects serve as the game server with no origin, running the entire game loop in memory and pausing when nobody is playing
 - **Real-time multiplayer** -- PartyKit WebSocket with auto-reconnect and pending payout recovery
 - **Cyberpunk terminal aesthetic** -- CRT overlay, rarity-colored multipliers, threat meter, and terminal display
 
@@ -117,7 +117,7 @@ flowchart LR
     Worker["Cloudflare Worker<br/>(index.ts)"]
     DO["CrashGame<br/>Durable Object"]
     Storage["DO Storage"]
-    Alarm["Alarm API"]
+    Alarm["Alarm API (watchdog)"]
     Drand["drand<br/>quicknet beacon"]
 
     Browser <-->|"WebSocket<br/>(PartyKit)"| Worker
@@ -133,7 +133,7 @@ See [Project Architecture](docs/project-architecture.md) for client/server compo
 
 ## Technical Highlights
 
-- **Edge-Native Architecture** -- Durable Objects as stateful game servers with `blockConcurrencyWhile` for initialization safety; Alarm API drives the game loop (100ms ticks during RUNNING, 1s ticks during WAITING)
+- **Edge-Native Architecture** -- Durable Objects as stateful game servers with `blockConcurrencyWhile` for initialization safety; in-memory timers drive the game loop (100ms ticks during RUNNING, 1s ticks during WAITING), with a 30s watchdog alarm
 - **Provably Fair Cryptography** -- 10,000-round SHA-256 hash chain with published commitment; per-round crash point derived from chain seed + [drand](https://drand.love/) quicknet beacon via HMAC-SHA256; client-side verification of every round ([details](docs/provably-fair.md))
 - **Real-Time Multiplayer** -- PartyKit WebSocket with structured message types, auto-reconnect, and pending payout recovery for disconnected players ([protocol reference](docs/websocket-protocol.md))
 - **Svelte 5 Reactive Frontend** -- Writable + derived stores, CSS-driven multiplier animation synced to 100ms server ticks, memoized rarity tier lookups for Borderlands-style multiplier coloring
@@ -160,7 +160,7 @@ stateDiagram-v2
 | **RUNNING** | Variable | Cash out | 100ms |
 | **CRASHED** | 10s | View results, verify fairness | -- |
 
-See [Game State Machine](docs/game-state-machine.md) for round lifecycle, void rounds, auto-cashout mechanics, balance management, and alarm error recovery.
+See [Game State Machine](docs/game-state-machine.md) for round lifecycle, void rounds, auto-cashout mechanics, balance management, and game loop recovery.
 
 ---
 
@@ -191,7 +191,7 @@ Triggered on every push and PR to `main`. All steps must pass before merge.
 | [Project Architecture](docs/project-architecture.md) | Deployment model, client/server component diagrams, configuration reference, TypeScript setup, wrangler bindings |
 | [Provably Fair System](docs/provably-fair.md) | Hash chain construction, drand integration, HMAC ordering, crash point derivation, client-side verification |
 | [WebSocket Protocol](docs/websocket-protocol.md) | Message types, sequence diagrams for all flows (happy path, auto-cashout, reconnect, void rounds) |
-| [Game State Machine](docs/game-state-machine.md) | Phase transitions, round lifecycle, multiplier curve, balance management, alarm error recovery |
+| [Game State Machine](docs/game-state-machine.md) | Phase transitions, round lifecycle, multiplier curve, balance management, game loop recovery |
 
 ---
 
@@ -240,7 +240,7 @@ docs/
 | Frontend | Svelte | 5.53 | Reactive UI with runes and stores |
 | Bundler | Vite | 7.3 | Client build and dev server |
 | Runtime | Cloudflare Workers | -- | Edge-deployed serverless compute |
-| State | Durable Objects | -- | Stateful game server with storage and alarms |
+| State | Durable Objects | -- | Stateful game server with storage and a watchdog alarm |
 | WebSocket | partyserver | 0.3.3 | Server-side WebSocket framework |
 | WebSocket | partysocket | 1.1.16 | Client-side WebSocket with auto-reconnect |
 | Randomness | drand quicknet | -- | Decentralized public randomness beacon |

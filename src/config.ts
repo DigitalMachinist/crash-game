@@ -11,6 +11,10 @@ export const WAITING_DURATION_MS = 15_000; // Countdown before each round
 export const CRASHED_DISPLAY_MS = 10_000; // Results screen duration
 export const TICK_INTERVAL_MS = 100; // Server broadcast interval during RUNNING
 export const COUNTDOWN_TICK_MS = 1_000; // Server broadcast interval during WAITING
+/** Interval of the safety-net alarm. Each alarm set is a billed storage write. */
+export const WATCHDOG_INTERVAL_MS = 30_000;
+/** How overdue a game loop step must be before the watchdog restarts the loop. */
+export const WATCHDOG_GRACE_MS = 5_000;
 
 // ─── Multiplier curve ────────────────────────────────────────────────────────
 /** e^(GROWTH_RATE * t) — places 2x at ~11.5s, 3x at ~18.3s */

@@ -8,6 +8,7 @@ import {
   MIN_WAGER,
   WAITING_DURATION_MS,
 } from '../../config';
+import { computeCrashTimeMs } from '../crash-math';
 import {
   buildStateSnapshot,
   createInitialState,
@@ -877,6 +878,63 @@ describe('handleTick', () => {
     if (tickMsg?.broadcast && tickMsg.message.type === 'tick') {
       expect(tickMsg.message.elapsed).toBe(3000);
     }
+  });
+});
+
+// ─── handleTick — auto-cashout vs crash point ────────────────────────────────
+
+describe('handleTick — auto-cashout vs crash point', () => {
+  const nowMs = 1_000_000;
+  const crashPoint = 2.0;
+  // A single tick that lands past every target and the crash point
+  const tickMs = nowMs + computeCrashTimeMs(2.01);
+
+  function runFinalTick(autoCashout: number) {
+    const initial = createInitialState('abc');
+    const { state: joined } = handleJoin(
+      initial,
+      { playerId: 'p1', wager: 100, autoCashout },
+      'c1',
+    );
+    const { state: running } = handleStartingComplete(
+      joined,
+      {
+        crashPoint,
+        chainSeed: 'seed',
+        drandRound: 1,
+        drandRandomness: 'rand',
+        nextChainCommitment: 'next',
+      },
+      nowMs,
+    );
+    return handleTick(running, tickMs);
+  }
+
+  it.each([
+    { target: 1.99, payout: 199 },
+    { target: 2.0, payout: 200 },
+  ])('pays at exactly $target when the crash point is 2.00', ({ target, payout }) => {
+    const { state, shouldCrash, autoCashoutsOccurred } = runFinalTick(target);
+
+    expect(shouldCrash).toBe(true);
+    expect(autoCashoutsOccurred).toBe(true);
+    expect(state.players.get('p1')).toMatchObject({
+      cashedOut: true,
+      cashoutMultiplier: target,
+      payout,
+    });
+  });
+
+  it('does not pay a target above the crash point, even if the tick passed it', () => {
+    const { state, messages, shouldCrash, autoCashoutsOccurred } = runFinalTick(2.005);
+
+    expect(shouldCrash).toBe(true);
+    expect(autoCashoutsOccurred).toBe(false);
+    expect(state.players.get('p1')?.cashedOut).toBe(false);
+    expect(messages.map((m) => m.message.type)).not.toContain('playerCashedOut');
+
+    const { state: crashed } = handleCrash(state, tickMs);
+    expect(crashed.players.get('p1')?.payout).toBe(0);
   });
 });
 

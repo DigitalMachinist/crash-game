@@ -78,11 +78,11 @@ sequenceDiagram
     participant S as Server
     participant All as All Clients
 
-    S->>C: state (WAITING, roundId=5, countdown=10000)
+    S->>C: state (WAITING, roundId=5, countdown=15000)
     C->>S: join { playerId, wager: 50, name: "Alice" }
     S->>All: playerJoined { playerId, wager: 50 }
-    S->>All: state (WAITING, countdown=9000)
-    S->>All: state (WAITING, countdown=8000)
+    S->>All: state (WAITING, countdown=14000)
+    S->>All: state (WAITING, countdown=13000)
     Note over S,All: ... countdown continues ...
     S->>All: state (STARTING)
     S->>All: state (RUNNING, chainCommitment updated)
@@ -92,8 +92,8 @@ sequenceDiagram
     C->>S: cashout
     S->>All: playerCashedOut { id, multiplier: 2.15, payout: 107.50 }
     Note over S,All: multiplier reaches crashPoint
-    S->>All: crashed { crashPoint: 3.40, roundSeed, drandRound, drandRandomness, players }
-    Note over S,All: 5s display
+    S->>All: state (CRASHED, crashPoint=3.40, drandRound, drandRandomness, players, history)
+    Note over S,All: 10s display
     S->>All: state (WAITING, roundId=6)
 ```
 
@@ -150,12 +150,12 @@ sequenceDiagram
     participant All as All Clients
     participant S as Server
 
-    S->>All: state (WAITING, countdown=10000)
+    S->>All: state (WAITING, countdown=15000)
     Note over S,All: countdown reaches 0
     S->>All: state (STARTING)
     Note over S: blockConcurrencyWhile — fetchDrandBeacon fails (DrandFetchError)
     Note over S: gameNumber rewound, phase reset to WAITING
-    S->>All: state (WAITING, countdown=10000, same roundId)
+    S->>All: state (WAITING, countdown=15000, same roundId)
     Note over S,All: normal countdown resumes
     S->>All: state (STARTING)
     Note over S: blockConcurrencyWhile — drand fetch succeeds this time
