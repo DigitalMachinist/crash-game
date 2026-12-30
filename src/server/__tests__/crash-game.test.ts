@@ -11,8 +11,8 @@
  * Worker DO integration tests live in src/server/__tests__/workers/.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { COUNTDOWN_TICK_MS, CRASHED_DISPLAY_MS } from '../../config';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COUNTDOWN_TICK_MS, CRASHED_DISPLAY_MS, TICK_INTERVAL_MS } from '../../config';
 import { createInitialState } from '../game-state';
 
 // ─── Mock drand module ────────────────────────────────────────────────────────
@@ -77,6 +77,7 @@ function makeCtx() {
       put: vi.fn().mockResolvedValue(undefined),
       getAlarm: vi.fn().mockResolvedValue(null),
       setAlarm: vi.fn().mockResolvedValue(undefined),
+      deleteAlarm: vi.fn().mockResolvedValue(undefined),
     },
     blockConcurrencyWhile: vi.fn((fn: () => Promise<void>) => fn()),
   };
@@ -235,7 +236,7 @@ const MOCK_ROOT_SEED = 'b'.repeat(64);
 const MOCK_CHAIN_SEED = 'c'.repeat(64);
 const MOCK_DRAND_RANDOMNESS = 'd'.repeat(64);
 
-describe('CrashGame.onAlarm() — game loop dispatch', () => {
+describe('CrashGame.runStep() — game loop dispatch', () => {
   let game: CrashGame;
   let ctx: ReturnType<typeof makeCtx>;
 
@@ -251,30 +252,58 @@ describe('CrashGame.onAlarm() — game loop dispatch', () => {
     game.cachedSnapshot = null;
   }
 
+  /** Runs one step of an active loop, without waiting for its timer. */
+  async function runStep(): Promise<void> {
+    // @ts-expect-error — private method
+    await game.runStep();
+  }
+
+  /** Asserts that exactly one next step is pending, due `ms` from now. */
+  function expectNextStepIn(ms: number): void {
+    // @ts-expect-error — private field
+    expect(game.stepTimer).not.toBeNull();
+    // @ts-expect-error — private field
+    const delay = game.stepDueAt - Date.now();
+    expect(delay).toBeLessThanOrEqual(ms);
+    expect(delay).toBeGreaterThan(ms - 90);
+    // The loop must never be driven by alarms: each one is a billed write.
+    expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+  }
+
+  afterEach(() => {
+    // @ts-expect-error — private method; stops the real timer left by the step
+    game.clearStepTimer();
+  });
+
   beforeEach(() => {
     ctx = makeCtx();
     // @ts-expect-error — ctx/env are minimal mocks
     game = new CrashGame(ctx, makeEnv());
-    // Silence broadcast: we care about setAlarm calls, not broadcast content.
+    // @ts-expect-error — private field
+    game.loopActive = true;
+    // One open connection, so the loop does not pause.
+    // @ts-expect-error — private field, minimal mock connection
+    game.openConnections.add(makeMockConn());
+    // Silence broadcast: we care about scheduling, not broadcast content.
     // @ts-expect-error
     vi.spyOn(game, 'broadcast').mockImplementation(() => {});
   });
 
-  it('WAITING: tick decrements countdown and reschedules alarm', async () => {
+  it('WAITING: tick decrements countdown and schedules the next step', async () => {
     seedGame({ phase: 'WAITING', countdown: 5000 });
 
-    await game.onAlarm();
+    await runStep();
 
     // @ts-expect-error
     expect(game.gameState.countdown).toBe(5000 - COUNTDOWN_TICK_MS);
-    expect(ctx.storage.setAlarm).toHaveBeenCalledWith(expect.any(Number));
+    expectNextStepIn(COUNTDOWN_TICK_MS);
   });
 
   it('WAITING: when countdown reaches 0, calls blockConcurrencyWhile for startRound', async () => {
     // One tick will bring countdown to 0 → shouldStartRound = true
     seedGame({ phase: 'WAITING', countdown: COUNTDOWN_TICK_MS });
 
-    await game.onAlarm();
+    await runStep();
 
     expect(ctx.blockConcurrencyWhile).toHaveBeenCalled();
   });
@@ -283,11 +312,11 @@ describe('CrashGame.onAlarm() — game loop dispatch', () => {
     // fetchDrandBeacon is mocked to reject by default → void-round path
     seedGame({ phase: 'WAITING', countdown: COUNTDOWN_TICK_MS });
 
-    await game.onAlarm();
+    await runStep();
 
     // @ts-expect-error
     expect(game.gameState.phase).toBe('WAITING');
-    expect(ctx.storage.setAlarm).toHaveBeenCalled();
+    expectNextStepIn(COUNTDOWN_TICK_MS);
   });
 
   it('RUNNING: tick below crashPoint reschedules at TICK_INTERVAL_MS', async () => {
@@ -301,11 +330,11 @@ describe('CrashGame.onAlarm() — game loop dispatch', () => {
       drandRandomness: MOCK_DRAND_RANDOMNESS,
     });
 
-    await game.onAlarm();
+    await runStep();
 
     // @ts-expect-error
     expect(game.gameState.phase).toBe('RUNNING');
-    expect(ctx.storage.setAlarm).toHaveBeenCalledWith(expect.any(Number));
+    expectNextStepIn(TICK_INTERVAL_MS);
   });
 
   it('RUNNING: multiplier >= crashPoint triggers crashRound and transitions to CRASHED', async () => {
@@ -319,48 +348,46 @@ describe('CrashGame.onAlarm() — game loop dispatch', () => {
       drandRandomness: MOCK_DRAND_RANDOMNESS,
     });
 
-    await game.onAlarm();
+    await runStep();
 
     // @ts-expect-error
     expect(game.gameState.phase).toBe('CRASHED');
-    // crashRound schedules alarm at CRASHED_DISPLAY_MS
-    expect(ctx.storage.setAlarm).toHaveBeenCalledWith(
-      expect.closeTo(Date.now() + CRASHED_DISPLAY_MS, -2),
-    );
+    expectNextStepIn(CRASHED_DISPLAY_MS);
   });
 
   it('CRASHED: beginNextRound transitions to WAITING and reschedules', async () => {
     seedGame({ phase: 'CRASHED' });
 
-    await game.onAlarm();
+    await runStep();
 
     // @ts-expect-error
     expect(game.gameState.phase).toBe('WAITING');
-    expect(ctx.storage.setAlarm).toHaveBeenCalled();
+    expectNextStepIn(COUNTDOWN_TICK_MS);
   });
 
-  it('STARTING: safety reschedule — alarm fires before blockConcurrencyWhile resolves', async () => {
+  it('STARTING: safety reschedule — a step in STARTING leaves the phase unchanged', async () => {
     seedGame({ phase: 'STARTING' });
 
-    await game.onAlarm();
+    await runStep();
 
-    expect(ctx.storage.setAlarm).toHaveBeenCalledWith(
-      expect.closeTo(Date.now() + COUNTDOWN_TICK_MS, -2),
-    );
-    // Phase unchanged — STARTING → STARTING (waiting for blockConcurrencyWhile)
+    expectNextStepIn(COUNTDOWN_TICK_MS);
+    // Phase unchanged — STARTING → STARTING
     // @ts-expect-error
     expect(game.gameState.phase).toBe('STARTING');
   });
 
-  it('error recovery: catch block broadcasts error and finally always reschedules alarm', async () => {
-    // Force an error by making the phase-WAITING tick path call setAlarm,
-    // then immediately throw in the setAlarm to simulate a storage failure.
+  it('error recovery: a failing step broadcasts an error and still schedules the next step', async () => {
     seedGame({ phase: 'WAITING', countdown: 5000 });
-    ctx.storage.setAlarm.mockRejectedValueOnce(new Error('storage unavailable'));
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // First broadcast (the countdown tick) throws; the error broadcast goes through.
+    const broadcastSpy = vi.mocked(game.broadcast).mockImplementationOnce(() => {
+      throw new Error('broadcast failed');
+    });
 
-    // Should not throw — the finally block catches the reschedule error too
-    await expect(game.onAlarm()).resolves.toBeUndefined();
+    await expect(runStep()).resolves.toBeUndefined();
+
+    expect(broadcastSpy).toHaveBeenLastCalledWith(expect.stringContaining('"type":"error"'));
+    expectNextStepIn(COUNTDOWN_TICK_MS);
     errorSpy.mockRestore();
   });
 });

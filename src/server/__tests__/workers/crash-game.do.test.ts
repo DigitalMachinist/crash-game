@@ -1,5 +1,6 @@
 // DO integration tests using @cloudflare/vitest-pool-workers.
-// These exercise the full CrashGame Durable Object lifecycle via SELF.fetch().
+// These exercise the CrashGame Durable Object in the Workers runtime, via
+// SELF.fetch() and, where internal state is needed, runInDurableObject().
 //
 // URL routing note: partyserver converts the DO binding name "CrashGame" to
 // kebab-case "crash-game", so WebSocket/HTTP party requests go to
@@ -8,8 +9,9 @@
 // Each test uses a unique room name to get a fresh DO instance (DO state is
 // isolated per unique room name via idFromName).
 
-import { SELF } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { env, runInDurableObject, SELF } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import type { GameState } from '../../game-state';
 
 // Helper: open a WebSocket to the DO and return the accepted client socket.
 async function connectWS(room: string): Promise<WebSocket> {
@@ -58,6 +60,45 @@ function waitForMessage(ws: WebSocket, timeoutMs = 2000): Promise<string> {
       resolve(e.data as string);
     });
   });
+}
+
+// The private members of CrashGame that the game loop tests read or drive.
+interface LoopInternals {
+  loopActive: boolean;
+  stepTimer: ReturnType<typeof setTimeout> | null;
+  gameState: GameState;
+  cachedSnapshot: unknown;
+  scheduleStepAt(dueAt: number): void;
+  clearStepTimer(): void;
+}
+
+// Helper: run `callback` inside the room's DO with access to the loop internals
+// and its storage.
+function inRoom<R>(
+  room: string,
+  callback: (game: LoopInternals, storage: DurableObjectStorage) => R | Promise<R>,
+): Promise<R> {
+  const { CrashGame } = env as unknown as { CrashGame: DurableObjectNamespace };
+  const stub = CrashGame.get(CrashGame.idFromName(room));
+  return runInDurableObject(stub, (instance, state) =>
+    callback(instance as unknown as LoopInternals, state.storage),
+  );
+}
+
+interface LoopMessage {
+  type: string;
+  phase?: string;
+  countdown?: number;
+  crashPoint?: number | null;
+}
+
+// Helper: record every message on `ws` with its arrival time.
+function recordMessages(ws: WebSocket): { msg: LoopMessage; at: number }[] {
+  const log: { msg: LoopMessage; at: number }[] = [];
+  ws.addEventListener('message', (e) => {
+    log.push({ msg: JSON.parse(e.data as string) as LoopMessage, at: Date.now() });
+  });
+  return log;
 }
 
 describe('CrashGame DO (integration)', () => {
@@ -267,8 +308,7 @@ describe('CrashGame DO (integration)', () => {
 
   // ── 12. playerJoined is broadcast to all connected clients ────────────────
   // SKIPPED: @cloudflare/vitest-pool-workers does not propagate `this.broadcast()`
-  // from an `onMessage` handler to non-sender WebSocket clients. Only alarm-path
-  // broadcasts reach all connections in the test environment. The production
+  // from an `onMessage` handler to non-sender WebSocket clients. The production
   // partyserver broadcast works correctly; this is a known test harness limitation.
   it.skip('playerJoined is broadcast to all clients in the room', async () => {
     const room = 'ws-broadcast-test-1';
@@ -334,15 +374,10 @@ describe('CrashGame DO (integration)', () => {
   // ── Phase 2 tests (requires test:workers setup — crypto.hash limitation) ──
 
   // NOTE: requires test:workers setup
-  // ── 15. [Backend-1] State is persisted after a successful join ─────────────
-  it('storage contains player state after successful join', async () => {
-    // This test documents the expected behaviour introduced by Backend-1:
-    // after handleJoin() succeeds, persistState() is called so that DO
-    // eviction/restart does not lose the player's wager.
-    //
-    // Full integration verification requires the workers test pool
-    // (crypto.hash not available in Node 20 vitest environment), but the
-    // logic path is validated by unit tests + typecheck + lint.
+  // ── 15. A join is accepted before any round has started ────────────────────
+  it('accepts a join before the first round starts', async () => {
+    // A join is deliberately not persisted: `players` is not part of the stored
+    // data, so there would be nothing new to write.
     const ws = await connectWS('ws-persist-join-test-1');
 
     // Drain the initial state message
@@ -361,8 +396,6 @@ describe('CrashGame DO (integration)', () => {
     const parsed = msgs.map((m) => JSON.parse(m) as Record<string, unknown>);
     const joined = parsed.find((m) => m.type === 'playerJoined');
 
-    // Expect that the join was accepted (the persist call is a side-effect we
-    // cannot assert directly without storage introspection from workers pool).
     expect(joined).toBeDefined();
     expect(joined!.playerId).toBe('00000000-0000-4000-a000-0000000000e1');
     expect(joined!.wager).toBe(50);
@@ -371,16 +404,10 @@ describe('CrashGame DO (integration)', () => {
   });
 
   // NOTE: requires test:workers setup
-  // ── 16. [Backend-2] State is persisted after a successful cashout ──────────
-  it('cashout without active bet returns error (cashout path documented)', async () => {
-    // This test verifies that the cashout code path returns a proper error
-    // when there is no active bet. The Backend-2 fix (calling persistState()
-    // after handleCashout() succeeds) is exercised on the success path, which
-    // requires a full RUNNING phase — not achievable without the workers pool.
-    //
-    // The structure of the implementation is: handleCashout() is called, its
-    // return value updates this.gameState, then persistState() is awaited
-    // before broadcasting messages. This ensures the cashout is durable.
+  // ── 16. A cashout with no bet in the round is rejected ─────────────────────
+  it('rejects a cashout from a connection with no bet', async () => {
+    // Cashouts are deliberately not persisted: `players` is not part of the
+    // stored data. Payouts owed to disconnected players are saved at the crash.
     const ws = await connectWS('ws-persist-cashout-test-1');
 
     await waitForMessage(ws);
@@ -403,7 +430,7 @@ describe('CrashGame DO (integration)', () => {
   // ── 17. [Backend-3] DO initializes to WAITING state on fresh start ─────────
   it('DO initializes to WAITING state on fresh start (onStart happy path)', async () => {
     // Confirms that a fresh-start DO (no prior storage) runs onStart()
-    // successfully and begins in WAITING phase with the alarm loop running.
+    // successfully and begins in WAITING phase.
     //
     // The error-recovery branches in onStart() (storage failure, invalid stored
     // data, generateRootSeed/computeTerminalHash failures) cannot be triggered
@@ -427,28 +454,24 @@ describe('CrashGame DO (integration)', () => {
   it('debug endpoint returns WAITING state confirming DO initialized successfully', async () => {
     // Confirms the DO responds to HTTP after onStart() completes — a live
     // debug endpoint response means initialization succeeded and the DO is
-    // serving requests. The alarm scheduling itself is tested indirectly by
-    // the game progressing through phases over time in the live environment;
-    // alarm injection from integration tests is not supported by the test harness.
+    // serving requests. An HTTP request does not start the game loop (see 23).
     const resp = await SELF.fetch(
       'http://localhost/parties/crash-game/onstart-alarm-test-1?debug=true',
     );
     expect(resp.status).toBe(200);
     const data = (await resp.json()) as { phase: string };
-    // DO initialized successfully — alarm is set as part of onStart
+    // DO initialized successfully
     expect(data.phase).toBe('WAITING');
   });
 
   // NOTE: requires test:workers setup
-  // ── 19. [Backend-4] DO remains in WAITING state between alarm cycles ───────
-  it('DO is in consistent WAITING state when alarm handler is reachable', async () => {
+  // ── 19. [Backend-4] DO remains in WAITING state between loop steps ─────────
+  it('DO is in consistent WAITING state between loop steps', async () => {
     // Confirms the DO accepts WebSocket connections and delivers a valid
-    // WAITING-phase state — the steady state between alarm cycles.
+    // WAITING-phase state — the steady state between countdown steps.
     //
-    // The error-recovery path in onAlarm() (catch/finally block) cannot be
-    // triggered deterministically from an integration test — it requires
-    // injecting a throw inside the handler. That branch is covered by the
-    // unit tests in crash-game.test.ts (onAlarm dispatch suite).
+    // The step error-recovery path is not exercised here; it needs a throw
+    // injected inside a step and is covered by the Node unit tests.
     const ws = await connectWS('ws-alarm-error-test-1');
 
     const raw = await waitForMessage(ws);
@@ -631,5 +654,126 @@ describe('CrashGame DO (integration)', () => {
 
     wsA.close();
     wsB.close();
+  });
+
+  // ── Game loop: in-memory timers, with the alarm only as a watchdog ─────────
+
+  // ── 20. Countdown ticks without per-tick alarms ────────────────────────────
+  it('counts down once a second while the stored alarm stays far off', async () => {
+    const room = 'loop-countdown-test-1';
+    const ws = await connectWS(room);
+    const log = recordMessages(ws);
+    const countdowns = () => log.filter((entry) => entry.msg.countdown !== undefined);
+
+    // The connect snapshot, then two timer-driven ticks
+    await vi.waitFor(() => expect(countdowns().length).toBeGreaterThanOrEqual(2), {
+      timeout: 2000,
+    });
+    const alarmBefore = await inRoom(room, (_game, storage) => storage.getAlarm());
+    expect(alarmBefore).not.toBeNull();
+    expect((alarmBefore ?? 0) - Date.now()).toBeGreaterThan(20_000);
+
+    await vi.waitFor(() => expect(countdowns().length).toBeGreaterThanOrEqual(3), {
+      timeout: 2000,
+    });
+    const [, first, second] = countdowns();
+    expect((first?.msg.countdown ?? 0) - (second?.msg.countdown ?? 0)).toBe(1000);
+    expect((second?.at ?? 0) - (first?.at ?? 0)).toBeGreaterThan(700);
+    expect((second?.at ?? 0) - (first?.at ?? 0)).toBeLessThan(1500);
+
+    // Ticking did not re-arm the alarm
+    expect(await inRoom(room, (_game, storage) => storage.getAlarm())).toBe(alarmBefore);
+
+    ws.close();
+  });
+
+  // ── 21. A RUNNING round reaches CRASHED from timers alone ──────────────────
+  it('ticks a running round to CRASHED from timers without calling drand', async () => {
+    const room = 'loop-running-test-1';
+    const ws = await connectWS(room);
+    await waitForMessage(ws);
+    const log = recordMessages(ws);
+    // The DO shares the test isolate, so this sees any fetch it makes
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    try {
+      await inRoom(room, (game) => {
+        expect(globalThis.fetch).toBe(fetchSpy);
+        game.gameState = {
+          ...game.gameState,
+          phase: 'RUNNING',
+          countdown: 0,
+          roundStartTime: Date.now(),
+          crashPoint: 1.05, // reached after ~813 ms
+          chainSeed: 'ab'.repeat(32),
+          drandRound: 1,
+          drandRandomness: 'cd'.repeat(32),
+        };
+        game.cachedSnapshot = null;
+        game.scheduleStepAt(Date.now());
+      });
+
+      const crashed = () => log.find((entry) => entry.msg.phase === 'CRASHED');
+      await vi.waitFor(() => expect(crashed()).toBeDefined(), { timeout: 2500 });
+
+      const crashIndex = log.findIndex((entry) => entry.msg.phase === 'CRASHED');
+      const ticks = log.slice(0, crashIndex).filter((entry) => entry.msg.type === 'tick');
+      expect(ticks.length).toBeGreaterThanOrEqual(3);
+      expect(crashed()?.msg.type).toBe('state');
+      expect(crashed()?.msg.crashPoint).toBe(1.05);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      ws.close();
+      // Don't leave the results timer running into later tests
+      await inRoom(room, async (game, storage) => {
+        game.loopActive = false;
+        game.clearStepTimer();
+        await storage.deleteAlarm();
+      });
+    }
+  });
+
+  // ── 22. The loop pauses once nobody is connected ───────────────────────────
+  it('pauses and deletes the alarm after the only client disconnects', async () => {
+    const room = 'loop-pause-test-1';
+    const ws = await connectWS(room);
+    await waitForMessage(ws);
+    const readLoop = () =>
+      inRoom(room, async (game, storage) => ({
+        alarm: await storage.getAlarm(),
+        loopActive: game.loopActive,
+        hasTimer: game.stepTimer !== null,
+      }));
+    const paused = { alarm: null, loopActive: false, hasTimer: false };
+
+    await vi.waitFor(async () => expect((await readLoop()).alarm).not.toBeNull(), {
+      timeout: 1000,
+    });
+    expect((await readLoop()).loopActive).toBe(true);
+
+    ws.close();
+
+    // Pausing happens at the next 1 s step
+    await vi.waitFor(async () => expect(await readLoop()).toEqual(paused), {
+      timeout: 2500,
+      interval: 100,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(await readLoop()).toEqual(paused);
+  });
+
+  // ── 23. HTTP alone does not start the loop ─────────────────────────────────
+  it('sets no alarm for a debug request to a new room', async () => {
+    const room = 'loop-http-only-test-1';
+    const resp = await SELF.fetch(`http://localhost/parties/crash-game/${room}?debug=true`);
+    expect(resp.status).toBe(200);
+    await resp.body?.cancel();
+
+    const loop = await inRoom(room, async (game, storage) => ({
+      alarm: await storage.getAlarm(),
+      loopActive: game.loopActive,
+    }));
+    expect(loop).toEqual({ alarm: null, loopActive: false });
   });
 });
